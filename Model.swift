@@ -3,7 +3,17 @@ import AppKit
 import UniformTypeIdentifiers
 
 class Workspace:ObservableObject {
-    @Published var image:CGImage
+    private struct PixelBox:Hashable { let x, y, w, h:Int }
+    private var toneCache:[PixelBox:MaskTone]=[:]
+    @Published var image:CGImage { didSet { toneCache.removeAll() } }
+    func maskTone(for box:CGRect)->MaskTone {
+        let b=box.integral
+        let key=PixelBox(x:Int(b.minX),y:Int(b.minY),w:Int(b.width),h:Int(b.height))
+        if let cached=toneCache[key] {return cached}
+        let tone=MaskTone.sample(for:b,in:image)
+        toneCache[key]=tone
+        return tone
+    }
     @Published var marks:[Mark]=[]
     @Published var history:[[Mark]]=[]
     @Published var source="示例 · 预设标注"

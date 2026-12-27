@@ -104,6 +104,9 @@ struct OutputTools:View {
         }.disabled(w.busy)
     }
 }
+private extension RGBColor {
+    var color:Color { Color(.sRGB,red:r,green:g,blue:b,opacity:1) }
+}
 struct Artboard:View {
     @ObservedObject var w:Workspace
     @State private var draft=CGRect.zero
@@ -111,14 +114,32 @@ struct Artboard:View {
         let b=m.box.integral
         let focus=(w.hover ?? w.focus)==m.id
         let stroke=(focus || m.discovered) ? Color(red:0.61,green:0.54,blue:1) : m.risk.tint
-        return Rectangle().fill(m.selected ? maskInk : Color.clear)
-            .overlay(Rectangle().strokeBorder(m.selected && !focus ? Color.white.opacity(0.16) : stroke,style:StrokeStyle(lineWidth:focus ? 2 : (m.selected ? 0.6:1.2),dash:m.selected || focus ? [] : [4,3])))
-            .frame(width:b.width*scale,height:b.height*scale).contentShape(Rectangle())
-            .onTapGesture{w.toggle(m.id)}
-            .onHover{inside in if inside {w.hover=m.id} else if w.hover==m.id {w.hover=nil}}
-            .help(w.tr.category(m.type)+" · "+w.hint(m)+" · "+(m.selected ? w.tr("点击保留"):w.tr("点击遮挡")))
-            .accessibilityLabel(w.tr.category(m.type)+" · "+(m.selected ? w.tr("已遮挡"):w.tr("保留中")))
-            .offset(x:b.minX*scale,y:b.minY*scale)
+        let tone=m.selected ? w.maskTone(for:b) : nil
+        let radius=max(0,min(5.5,min(b.width,b.height)*0.24))*scale
+        return ZStack {
+            if let tone {
+                Rectangle().fill(tone.base.color)
+                RoundedRectangle(cornerRadius:radius,style:.continuous)
+                    .fill(tone.fill.color)
+                    .overlay(RoundedRectangle(cornerRadius:radius,style:.continuous).strokeBorder(tone.stroke.color,lineWidth:max(0.75,scale)))
+            } else {
+                Color.clear
+            }
+        }
+        .overlay {
+            if focus {
+                RoundedRectangle(cornerRadius:m.selected ? radius : 0,style:.continuous)
+                    .strokeBorder(stroke,lineWidth:2)
+            } else if !m.selected {
+                Rectangle().strokeBorder(stroke,style:StrokeStyle(lineWidth:1.2,dash:[4,3]))
+            }
+        }
+        .frame(width:b.width*scale,height:b.height*scale).contentShape(Rectangle())
+        .onTapGesture{w.toggle(m.id)}
+        .onHover{inside in if inside {w.hover=m.id} else if w.hover==m.id {w.hover=nil}}
+        .help(w.tr.category(m.type)+" · "+w.hint(m)+" · "+(m.selected ? w.tr("点击保留"):w.tr("点击遮挡")))
+        .accessibilityLabel(w.tr.category(m.type)+" · "+(m.selected ? w.tr("已遮挡"):w.tr("保留中")))
+        .offset(x:b.minX*scale,y:b.minY*scale)
     }
     var body:some View {
         GeometryReader { proxy in

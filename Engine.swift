@@ -48,18 +48,133 @@ func bitmap(_ w:Int,_ h:Int)->CGContext? {
     CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,
               space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
 }
+struct RGBColor: Equatable {
+    let r, g, b: CGFloat
+    func mixed(with other: RGBColor, amount: CGFloat) -> RGBColor {
+        let t = max(0, min(1, amount))
+        return RGBColor(
+            r: r + (other.r - r) * t,
+            g: g + (other.g - g) * t,
+            b: b + (other.b - b) * t
+        )
+    }
+    var luminance: CGFloat { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+}
+// Derives an irreversible, background-matched mask strictly from pixels outside
+// the redacted box (2–4 px perimeter ring median), never reading interior pixels.
+struct MaskTone: Equatable {
+    let base: RGBColor
+    let fill: RGBColor
+    let stroke: RGBColor
+    static let fallback = MaskTone(base: RGBColor(r: 0.14, g: 0.16, b: 0.22))
+    init(base: RGBColor) {
+        self.base = base
+        let light = base.luminance >= 0.38
+        let target = light ? RGBColor(r: 0.12, g: 0.14, b: 0.20) : RGBColor(r: 0.94, g: 0.95, b: 0.99)
+        self.fill = base.mixed(with: target, amount: light ? 0.08 : 0.09)
+        self.stroke = base.mixed(with: target, amount: 0.145)
+    }
+    static func sample(for box: CGRect, from pixels: UnsafePointer<UInt8>, width: Int, height: Int, origin: CGPoint = .zero) -> MaskTone {
+        guard width > 0, height > 0 else { return .fallback }
+        let b = box.integral
+        let minX = Int(b.minX - origin.x), maxX = Int(b.maxX - origin.x)
+        let minY = Int(b.minY - origin.y), maxY = Int(b.maxY - origin.y)
+        var rs = [UInt8](), gs = [UInt8](), bs = [UInt8]()
+        func collect(inner: Int, outer: Int) {
+            let x0 = max(0, minX - outer), x1 = min(width - 1, maxX - 1 + outer)
+            let y0 = max(0, minY - outer), y1 = min(height - 1, maxY - 1 + outer)
+            guard x0 <= x1, y0 <= y1 else { return }
+            let span = max(1, (x1 - x0 + 1) + (y1 - y0 + 1))
+            let step = max(1, span / 160)
+            func record(_ x: Int, _ y: Int) {
+                guard x >= 0, x < width, y >= 0, y < height else { return }
+                if x >= minX && x < maxX && y >= minY && y < maxY { return }
+                let i = (y * width + x) * 4
+                rs.append(pixels[i]); gs.append(pixels[i + 1]); bs.append(pixels[i + 2])
+            }
+            for d in inner...outer {
+                let topY = minY - d
+                if topY >= 0 && topY < height {
+                    for x in stride(from: x0, through: x1, by: step) { record(x, topY) }
+                }
+                let botY = maxY - 1 + d
+                if botY >= 0 && botY < height {
+                    for x in stride(from: x0, through: x1, by: step) { record(x, botY) }
+                }
+            }
+            let sideY0 = max(0, minY), sideY1 = min(height - 1, maxY - 1)
+            if sideY0 <= sideY1 {
+                for d in inner...outer {
+                    let leftX = minX - d
+                    if leftX >= 0 && leftX < width {
+                        for y in stride(from: sideY0, through: sideY1, by: step) { record(leftX, y) }
+                    }
+                    let rightX = maxX - 1 + d
+                    if rightX >= 0 && rightX < width {
+                        for y in stride(from: sideY0, through: sideY1, by: step) { record(rightX, y) }
+                    }
+                }
+            }
+        }
+        collect(inner: 2, outer: 4)
+        if rs.count < 8 { collect(inner: 1, outer: 1) }
+        guard !rs.isEmpty else { return .fallback }
+        rs.sort(); gs.sort(); bs.sort()
+        let mid = rs.count / 2
+        return MaskTone(base: RGBColor(r: CGFloat(rs[mid]) / 255, g: CGFloat(gs[mid]) / 255, b: CGFloat(bs[mid]) / 255))
+    }
+    static func sample(for box: CGRect, in image: CGImage) -> MaskTone {
+        let frame = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let b = box.integral.intersection(frame)
+        guard !b.isNull, b.width > 0, b.height > 0 else { return .fallback }
+        let area = b.insetBy(dx: -4, dy: -4).integral.intersection(frame)
+        let w = Int(area.width), h = Int(area.height)
+        guard w > 0, h > 0, let crop = image.cropping(to: area),
+              let ctx = bitmap(w, h), let raw = ctx.data else { return .fallback }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return withExtendedLifetime(ctx) {
+            sample(for: b, from: raw.assumingMemoryBound(to: UInt8.self), width: w, height: h, origin: area.origin)
+        }
+    }
+}
 func render(_ image:CGImage,_ marks:[Mark])->CGImage? {
     let w=image.width, h=image.height
-    guard let ctx=bitmap(w,h) else {return nil}
+    guard let ctx=bitmap(w,h), let raw=ctx.data else {return nil}
     ctx.setFillColor(CGColor(gray:1,alpha:1))
     ctx.fill(CGRect(x:0,y:0,width:w,height:h))
     ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
-    ctx.setShouldAntialias(false)
-    ctx.setFillColor(red:0.09,green:0.105,blue:0.16,alpha:1)
-    for m in marks where m.selected {
+    let active=marks.filter(\.selected)
+    for m in active {
         let b=m.box.integral
         guard b.width>0,b.height>0 else {return nil}
-        ctx.fill(CGRect(x:b.minX,y:CGFloat(h)-b.maxY,width:b.width,height:b.height))
+    }
+    let pixels=raw.assumingMemoryBound(to:UInt8.self)
+    let tones=active.map { MaskTone.sample(for:$0.box,from:pixels,width:w,height:h) }
+    for (m,tone) in zip(active,tones) {
+        let b=m.box.integral
+        let rect=CGRect(x:b.minX,y:CGFloat(h)-b.maxY,width:b.width,height:b.height)
+        // Overwrite every pixel inside the box first so corners never leak original pixels.
+        ctx.setShouldAntialias(false)
+        ctx.setFillColor(red:tone.base.r,green:tone.base.g,blue:tone.base.b,alpha:1)
+        ctx.fill(rect)
+        if rect.width>=6 && rect.height>=6 {
+            let plate=rect.insetBy(dx:0.5,dy:0.5)
+            let rad=max(0,min(5.5,min(plate.width,plate.height)*0.24))
+            let path=CGPath(roundedRect:plate,cornerWidth:rad,cornerHeight:rad,transform:nil)
+            ctx.setShouldAntialias(true)
+            ctx.setFillColor(red:tone.fill.r,green:tone.fill.g,blue:tone.fill.b,alpha:1)
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.setStrokeColor(red:tone.stroke.r,green:tone.stroke.g,blue:tone.stroke.b,alpha:1)
+            ctx.setLineWidth(1)
+            ctx.addPath(path)
+            ctx.strokePath()
+        } else {
+            ctx.setFillColor(red:tone.fill.r,green:tone.fill.g,blue:tone.fill.b,alpha:1)
+            ctx.fill(rect)
+        }
     }
     return ctx.makeImage()
 }
