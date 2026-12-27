@@ -253,12 +253,15 @@ class Workspace:ObservableObject {
             }
         }
     }
+    var hasVisibleCredential:Bool {
+        marks.contains{!$0.selected && ($0.risk == .high || advice?.purposes[$0.id] == .credential)}
+    }
     func export(copy:Bool){
         guard !busy else{return}
         original=false
-        if chosen==0 || marks.contains(where:{$0.risk == .high && !$0.selected}) || !notice.isEmpty {
+        if chosen==0 || hasVisibleCredential || !notice.isEmpty {
             let a=NSAlert();a.messageText=tr("确认分享这张图？")
-            a.informativeText=[chosen==0 ? tr("未选择任何遮挡区域。") : "",marks.contains(where:{$0.risk == .high && !$0.selected}) ? tr("有高风险区域仍然可见。") : "",notice].filter{!$0.isEmpty}.joined(separator:"\n")
+            a.informativeText=[chosen==0 ? tr("未选择任何遮挡区域。") : "",hasVisibleCredential ? tr("有高风险区域仍然可见。") : "",notice].filter{!$0.isEmpty}.joined(separator:"\n")
             a.addButton(withTitle:tr("返回检查"));a.addButton(withTitle:copy ? tr("仍然复制") : tr("仍然保存"))
             guard a.runModal() == .alertSecondButtonReturn else{return}
         }

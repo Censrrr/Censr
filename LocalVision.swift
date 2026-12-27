@@ -224,7 +224,8 @@ struct LocalVision {
             case .secret:type="敏感字段";purpose = .credential
             case .contact:type="个人联系方式";purpose = .identity
             }
-            return (Mark(type:type,risk:.low,score:0,reason:"AI 新发现，请确认范围",box:box,selected:false,discovered:true),purpose)
+            let risk:Risk = kind == .secret ? .high : (kind == .address || kind == .contact ? .medium : .low)
+            return (Mark(type:type,risk:risk,score:0,reason:"AI 新发现，请确认范围",box:box,selected:false,discovered:true),purpose)
         }
     }
     func parse(_ json:[String:Any], _ candidates:[Mark], image:CGImage?=nil, existing:[Mark]=[]) throws -> SceneAdvice {

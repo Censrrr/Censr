@@ -6,7 +6,7 @@ func check(_ value:Bool,_ message:String){
 let (img,fixture)=sample()
 var detector=Detector(img)
 let result=detector.run(img)
-print(result.engine,result.notes,result.marks.map{$0.type})
+print(result.engine,result.notes,result.marks.map{$0.type}); fflush(stdout)
 check(result.marks.contains{$0.type=="验证码" && $0.risk == .high},"verification code")
 check(result.marks.contains{$0.type=="构建或工单号" && $0.risk == .low},"build")
 let w=Workspace()
@@ -215,8 +215,57 @@ func checkLocalVision() throws {
     check(w.marks.count==9 && w.suggested.isEmpty,"honor explicit keep rule")
     w.policy=["住址":1];w.acceptReview(found)
     check(w.chosen==6,"honor explicit hide rule")
+    w.policy=[:];w.demo(profile:true)
+    let secret=try client.parse(reply(#"{"scene":"account","labels":{},"new":[{"kind":"secret","bbox_2d":[768,408,898,445]}]}"#),[],image:w.image,existing:w.marks)
+    check(secret.additions.first?.risk == .high,"model discovery uses credential severity")
+    w.acceptReview(secret)
+    check(w.hasVisibleCredential && !w.marks[0].selected,"visible AI credential triggers export warning")
+    w.applyAdvice()
+    check(!w.hasVisibleCredential,"applying protection clears the warning")
+    w.demo()
+    let raised=try client.parse(reply(#"{"scene":"account","labels":{"1":"credential","2":"public"}}"#),w.eligible)
+    w.acceptReview(raised)
+    check(w.hasVisibleCredential,"credential reclassification guards an existing region")
     check(parseTicket("Internal ticket ID: INC-17439") && parseTicket("工单号：123456"),"English and Chinese ticket IDs")
     let tr=Translations(.english,root:URL(fileURLWithPath:FileManager.default.currentDirectoryPath))
     check(Scene.allCases.allSatisfy{tr($0.title) != $0.title} && Audience.allCases.allSatisfy{tr($0.title) != $0.title},"translated scene and audience")
 }
 try! checkLocalVision()
+
+func checkProtection() {
+    func scan(_ lines:[String]) -> [Mark] {
+        var detector=Detector(img)
+        for (row,text) in lines.enumerated() {
+            detector.parse(text){ r in CGRect(x:22+r.location*9,y:20+row*25,width:r.length*9,height:17) }
+        }
+        detector.contextRegions()
+        return detector.scan.marks
+    }
+    let inputs=[
+        "Authorization: Bearer example-not-a-real-credential",
+        "X-Client-Key: not-a-real-credential",
+        "Cookie: session=example; state=example",
+        "DATABASE_URL=postgresql://example:dummy@database.test/db",
+        "AWS_SECRET_ACCESS_KEY=example-not-a-real-credential",
+        "WECHAT_APIV3_KEY = \"example-not-a-real-credential\"",
+        "https://example.test/auth?access_token=example%20only",
+        "SMTP_PASS=not-a-real-credential"
+    ]
+    for (index,line) in inputs.enumerated() {
+        let result=scan([line])
+        check(result.contains{$0.type=="敏感字段" && $0.risk == .high && $0.box.maxX>=CGFloat(line.utf16.count*9+22)},"protect through end of credential \(index+1)")
+    }
+    let block=scan(["BEGIN OPENSSH PRIVATE KEY","only synthetic test text","one more line","END OPENSSH PRIVATE KEY"])
+    check(block.contains{$0.risk == .high && $0.box.contains(CGRect(x:22,y:45,width:216,height:42))},"multiline credential block")
+    let wrapped=scan(["登录验证码为","123456，请勿转发"])
+    check(wrapped.contains{$0.risk == .high && $0.type=="验证码"},"code on the next row")
+    let address=scan(["地址：示例市示例区样例街道","示例路8号5楼"])
+    check(address.filter{$0.type=="住址"}.count==2,"two-row street address")
+    check(scan(["Build: 123456","version 3.4.5","SHA256: abcdef0123456789abcdef","API_KEY=sk-xxxxxxxxxxxx","GITHUB_TOKEN=YOUR_TOKEN_HERE","000-000-0000"]).allSatisfy{$0.risk == .low},"ignore known placeholders and harmless numbers")
+    check(scan(["API_KEY=example-secret-value","Public documentation"]).contains{$0.risk == .high},"document labels cannot suppress credentials")
+    check(scan(["https://en.wikipedia.org/wiki/Example?token=example-private"]).contains{$0.risk == .high},"credential in an otherwise public URL")
+    var cells=Detector(img)
+    cells.readTSV("5\t1\t1\t1\t1\t1\t120\t80\t160\t20\t93\t13800000000",scale:2)
+    check(cells.scan.marks.first?.box.contains(CGRect(x:60,y:40,width:80,height:10))==true,"map enlarged OCR back to source")
+}
+checkProtection()
