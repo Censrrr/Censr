@@ -269,3 +269,29 @@ func checkProtection() {
     check(cells.scan.marks.first?.box.contains(CGRect(x:60,y:40,width:80,height:10))==true,"map enlarged OCR back to source")
 }
 checkProtection()
+
+func checkEnglishScreenshots() {
+    func detect(_ lines: [(String,Int,Int)]) -> [Mark] {
+        var d=Detector(img)
+        for (text,x,y) in lines {
+            d.parse(text){r in CGRect(x:x+9*r.location,y:y,width:9*r.length,height:18)}
+        }
+        d.contextRegions()
+        return d.scan.marks
+    }
+    let shipping=detect([("Recipient: Ada Wells",10,40),("Phone: +1 (202) 555-0109",10,70),
+                         ("Address: 10 Example St, Unit 7,",10,100),("Boston, MA 02110",10,130),
+                         ("Your one-time verification code is",10,170),("122334. It expires soon.",10,200)])
+    check(shipping.filter{$0.type=="住址" && $0.risk == .medium}.count==2,"English street and separate city/state/ZIP")
+    check(shipping.contains{$0.type=="姓名" && $0.risk == .medium},"recipient")
+    check(shipping.contains{$0.type=="电话" && $0.box.width>145},"full international phone number")
+    check(shipping.contains{$0.type=="验证码" && $0.risk == .high && $0.box.width<80},"promote the code without hiding the sentence")
+    let split=detect([("Recipient:",10,20),("Ada Wells",145,20),("(202)",10,55),("555-0198",83,55)])
+    check(split.contains{$0.type=="电话" && $0.box.minX<12 && $0.box.maxX>150} && split.contains{$0.type=="姓名"},"separate observations on a shared baseline")
+    check(detect([("Your login code is 420815",15,30)]).contains{$0.type=="验证码"},"inline code in English")
+    check(detect([("Routing Number",12,24),("123456789",230,24),("SSN: 000-12-3456",12,50)]).filter{$0.risk == .high}.count==2,"routing field and SSN")
+    check(detect([("X-Admin—Token: synthetic-test-only",10,20)]).contains{$0.risk == .high},"OCR punctuation variants")
+    check(detect([("Can you confirm your address and phone number?",0,20),("Build number: 122334",0,50),("https://docs.example.org/status/500",0,80)]).allSatisfy{$0.risk == .low},"no default masks on questions, build numbers or sample documentation")
+    check(detect([("https://docs.example.org/status/500?token=private-example",0,20)]).contains{$0.risk == .high},"protect token-bearing URLs even on example domains")
+}
+checkEnglishScreenshots()

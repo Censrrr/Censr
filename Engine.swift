@@ -79,6 +79,38 @@ struct Detector {
     mutating func contextRegions() {
         defer {rows.removeAll()}
         let sorted=rows.sorted{$0.1.minY<$1.1.minY}
+        // Vision can return a field label and the value as separate observations.
+        // Only join nearby fragments on one baseline, never arbitrary columns.
+        for (i,row) in sorted.enumerated() {
+            let (label,rect)=row
+            let key=label.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard key.range(of:#"^(?:(?:recipient|full name|billing name|beneficiary name|primary contact|account holder|phone|mobile|(?:aba |receiving bank )?routing(?: number)?|ssn|(?:shipping |home |billing )?address)[:：]?|(?:\+?1\s*)?\(\d{3}\))$"#,options:[.regularExpression,.caseInsensitive]) != nil else {continue}
+            let neighbors=sorted.enumerated().filter{j,item in
+                j != i && item.1.minX>=rect.maxX-2 && abs(item.1.midY-rect.midY)<max(rect.height,item.1.height)*0.55
+            }.map(\.element).sorted{$0.1.minX<$1.1.minX}
+            guard let (value,b)=neighbors.first, b.minX-rect.maxX<max(rect.height*7,rect.width*1.5) else{continue}
+            if key.range(of:#"^(phone|mobile)"#,options:[.regularExpression,.caseInsensitive]) != nil &&
+               value.range(of:#"^\+?1?\s*\(?\d{3}\)?\s*\d{3}[- .]\d{4}$"#,options:.regularExpression) != nil {
+                add(Mark(type:"电话",risk:.medium,score:89,reason:"符合常见电话号码格式",box:b.insetBy(dx:-4,dy:-4)))
+            } else if key.hasSuffix(")") && value.range(of:#"^\d{3}[- .]\d{4}$"#,options:.regularExpression) != nil {
+                add(Mark(type:"电话",risk:.medium,score:89,reason:"符合常见电话号码格式",box:rect.union(b).insetBy(dx:-4,dy:-4)))
+            } else if key.range(of:"name|holder|recipient|contact",options:[.caseInsensitive,.regularExpression]) != nil,
+                      value.range(of:#"^\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,3}$"#,options:.regularExpression) != nil {
+                add(Mark(type:"姓名",risk:.medium,score:84,reason:"姓名标签后的内容",box:b.insetBy(dx:-4,dy:-4)))
+            } else if key.lowercased().contains("routing") && value.range(of:#"^\d{9}$"#,options:.regularExpression) != nil {
+                add(Mark(type:"长号码",risk:.high,score:92,reason:"可能包含证件或卡号，需确认",box:b.insetBy(dx:-4,dy:-4)))
+            }
+        }
+        // A centered personal title above a timestamp in a portrait delivery chat.
+        if frame.height>frame.width*1.25 && scan.marks.contains(where:{$0.type=="住址"}) &&
+            sorted.contains(where:{$0.0.range(of:#"^\d{1,2}:\d\d\s*[AP]M$"#,options:.regularExpression) != nil}) {
+            for (name,b) in sorted where b.midY<frame.height*0.15 && abs(b.midX-frame.midX)<frame.width*0.08 {
+                if name.range(of:#"^\p{Lu}[\p{L}'’-]+(?: \p{Lu}[\p{L}'’-]+){1,2}$"#,options:.regularExpression) != nil &&
+                    name.range(of:#"\b(?:Address|Details|Order|Payment|Receipt|Invoice|Shipping|Transaction|Tracking|Confirmation|Information|Account)\b"#,options:.regularExpression)==nil {
+                    add(Mark(type:"姓名",risk:.medium,score:79,reason:"聊天顶部的联系人",box:b.insetBy(dx:-5,dy:-4)))
+                }
+            }
+        }
         var block:CGRect?
         for (text,box) in sorted {
             let compact=text.replacingOccurrences(of:" ",with:"").uppercased()
@@ -115,17 +147,22 @@ struct Detector {
         }
         for (line,box) in sorted {
             let compact=line.replacingOccurrences(of:" ",with:"")
-            let otp=compact.range(of:#"(?:验证码|校验码|动态码|驗證碼|verificationcode|passcode|OTP)(?:为|是|為)?[:：]?$"#,options:[.regularExpression,.caseInsensitive]) != nil
+            let otp=compact.range(of:#"(?:验证码|校验码|动态码|驗證碼|verificationcode|securitycode|logincode|passcode|OTP|one.timecode)(?:为|是|為|is)?[:：]?$"#,options:[.regularExpression,.caseInsensitive]) != nil
             let wrapped=compact.range(of:#"(?:Bearer|eyJ|https?://|(?:bot|api)token|cookie[:：])"#,options:[.regularExpression,.caseInsensitive]) != nil
-            let address=scan.marks.contains {$0.type=="住址" && $0.box.contains(CGPoint(x:box.midX,y:box.midY))}
+            let address=scan.marks.contains {$0.type=="住址" && $0.box.intersects(box) && abs($0.box.midY-box.midY)<box.height*0.7}
             guard otp || wrapped || address else{continue}
             for (next,r) in sorted where r.midY>box.midY+box.height*0.65 && r.minY<box.maxY+max(box.height,r.height)*1.25 {
-                guard abs(r.minX-box.minX)<max(24,box.height*1.6) else {continue}
+                let sameColumn=abs(r.minX-box.minX)<max(24,box.height*1.6)
+                let indentedToken=wrapped && compact.lowercased().contains("bearer") && r.minX>box.minX && r.minX<box.midX
+                guard sameColumn || indentedToken else {continue}
                 let value=next.replacingOccurrences(of:" ",with:"")
                 if otp && value.range(of:#"^\d{4,8}(?!\d)"#,options:.regularExpression) != nil {
-                    add(Mark(type:"验证码",risk:.high,score:96,reason:"数字前有验证或登录标签",box:r.insetBy(dx:-4,dy:-4)))
-                } else if wrapped && value.range(of:#"^[A-Za-z0-9_/.@+=%,&?:;-]{15,}$"#,options:.regularExpression) != nil && value.contains(where:\.isNumber) {
+                    let code=scan.marks.first{$0.type=="六位数" && r.contains(CGPoint(x:$0.box.midX,y:$0.box.midY)) && $0.box.minX<r.minX+r.height}?.box
+                    add(Mark(type:"验证码",risk:.high,score:96,reason:"数字前有验证或登录标签",box:code ?? r.insetBy(dx:-4,dy:-4)))
+                } else if wrapped && value.range(of:#"^(?:local_bind_addr|bind_address)=127\."#,options:[.caseInsensitive,.regularExpression]) == nil && value.range(of:#"^[A-Za-z0-9_/.@+=%,&?:;-]{15,}$"#,options:.regularExpression) != nil && value.contains(where:\.isNumber) {
                     add(Mark(type:"敏感字段",risk:.high,score:93,reason:"授权信息或服务密钥",box:r.insetBy(dx:-5,dy:-4)))
+                } else if address && next.range(of:#"^\s*(?:[A-Z][a-z.'-]*\s*){1,5},?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?[.,]?\s*$"#,options:.regularExpression) != nil {
+                    add(Mark(type:"住址",risk:.medium,score:86,reason:"地址标签或街道门牌",box:r.insetBy(dx:-5,dy:-4)))
                 } else if address && !scan.marks.contains(where:{$0.type=="住址" && $0.box.contains(CGPoint(x:r.midX,y:r.midY))}) && value.range(of:#"^[\p{Han}\dA-Za-z-]{1,34}(号|室|栋|楼|街|座|单元)[\p{Han}\dA-Za-z-]{0,18}$"#,options:.regularExpression) != nil {
                     add(Mark(type:"住址",risk:.medium,score:82,reason:"地址标签或街道门牌",box:r.insetBy(dx:-5,dy:-4)))
                 }
@@ -133,8 +170,17 @@ struct Detector {
         }
     }
     static let rules:[Rule] = [
+        Rule("邮箱",.medium,94,"匹配邮箱格式",#"(?:smtp_user|contact_email)\s*=\s*([A-Z0-9_.+-]+@[A-Z0-9.-]+\.\s*[a-z]{2,})"#),
+        Rule("长号码",.high,96,"可能包含证件或卡号，需确认",#"(?<![\d-])(\d{3}[-‐‑–—]\d{2}[-‐‑–—]\d{4})(?![\d-])"#),
+        Rule("长号码",.high,91,"可能包含证件或卡号，需确认",#"\b(?:routing(?: number)?|(?:checking |deposit )?acct|account number|ssn)\s*[:#=]?\s*(\d{8,19})(?!\d)"#),
+        Rule("敏感字段",.high,93,"授权信息或服务密钥",#"\b((?:[a-z]{2,12}_)?pat_[a-z0-9_-]{16,}|(?:whsec|rk_live)_[a-z0-9_-]{12,})"#),
+        Rule("姓名",.medium,85,"姓名标签后的内容",#"^\s*name\s*[:：]\s*([\p{L}'’-]+(?:\s+[\p{L}'’-]+){1,3})\s*$"#),
+        Rule("姓名",.medium,85,"姓名标签后的内容",#"\b(?:recipient(?: name)?|(?:full |legal |billing |beneficiary |contact )name|paid to|account holder)\s*[:：]?\s+([\p{L}][\p{L}'’.-]+(?:[ \t]+[\p{L}][\p{L}'’.-]+){1,3})(?=\s*$|[,，|(+\d])"#),
+        Rule("住址",.medium,88,"地址标签或街道门牌",#"\b(?:address|destination|ship to|deliver to|apartment)\s*[:：]\s*(\d{1,6}\s+[A-Z][^\n|;]{3,94})"#),
+        Rule("住址",.medium,87,"地址标签或街道门牌",#"(?<![\w.-])(\d{1,6}\s+(?:[A-Z0-9.'’-]{1,24}\s+){1,6}(?:St(?:reet)?|Ave(?:nue)?|Blvd|Rd|Road|Ln|Lane|Court|Ct|Dr(?:ive)?|Way|Pkwy|Terrace|Pl(?:ace)?|Highway|Hwy|Loop)\b\.?(?:[ ,]+(?:Apt\.?|Ste\.?|Suite|Unit|Dock|Floor|#)\s*[\w-]+)?(?:,\s*[A-Z.' -]{2,34},?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?)?)"#),
+        Rule("电话",.medium,89,"符合常见电话号码格式",#"(?<![\d.])((?:[+＋]?1[\s.‐‑–—-]*)?[(（]\s*\d{3}\s*[)）}][\s.‐‑–—-]*\d{3}[\s.‐‑–—-]*\d{4})(?!\d)"#),
         Rule("敏感字段",.high,98,"授权信息或服务密钥",#"(?:\bBearer\s+|(?:authorization|cookie|(?:x[-_])?(?:admin|client|api)[- _]?key|api(?:v\d)?[ _-]?(?:token|key)|aws[ _-]?secret[ _-]?access[ _-]?key|(?:j?sessionid|_auth_sid)|(?:sentry[ _-]?)?dsn|(?:access|refresh|auth|admin)[ _-]?token|secret[ _-]?(?:id|key)|(?:access[ _-]?key[ _-]?(?:id|secret))|(?:signing|client|app|jwt)[ _-]?secret|(?:smtp|mysql|db)[ _-]?(?:pass|pwd)|(?:app|api|live|mch)[ _-]?key|(?:database|redis)[ _-]?url|fallbackpass|(?:private|refresh)[ _-]?token|令牌|口令|密钥)[ \t"'”]*[:：=][ \t]*)([^\r\n]{5,}?)(?=\s+(?:&&|\|\||-H\b)|[，。；]|$)"#),
-        Rule("敏感字段",.high,96,"授权信息或服务密钥",#"((?:gh[pousr]_|github_pat_|sk[-_~](?:live|proj|ant)[-_~—]|xox[baprs]-|AKIA|eyJ[a-z0-9_-]{5,}\.|(?:postgres(?:ql)?|[rp]edis|mysql|mongodb)\s*:\s*//|https?\s*:\s*//[^\r\n<>]{0,1200}?[?&](?:\w+_)?(?:token|access_key|api_key|key|signature|sign|code|idcard)=|(?:^|\s)rt_[a-z0-9]{9,})[^\r\n，。；]{8,})"#),
+        Rule("敏感字段",.high,96,"授权信息或服务密钥",#"((?:gh[pousr]_|github_pat_|sk[-_~](?:live|proj|ant)[-_~—]|xox[baprs]-|AKIA|eyJ[a-z0-9_-]{5,}\.|(?:postgres(?:ql)?|[rp]edis|mysql|mongodb)\s*:\s*//|https?\s*:\s*//[^\r\n<>]{0,1200}?[?&](?:\w+_)?(?:token|ticket|access_key|api_key|key|signature|sign|code|idcard)=|(?:^|\s)rt_[a-z0-9]{9,})[^\r\n，。；]{8,})"#),
         Rule("敏感字段",.high,94,"授权信息或服务密钥",#"(?<![0-9])(\d{7,12}\s*:\s*[a-z0-9_-]{18,}[a-z0-9_ -]{6,})"#),
         Rule("住址",.medium,88,"地址标签或街道门牌",#"([\p{Han}]{2,7}\s?(?:省|市|区|县)[\p{Han}0-9A-Z \]\|-]{2,44}(?:路|街|巷|弄|道|号|村|栋|座)[\p{Han}0-9A-Z \]\|-]{0,40})"#),
         Rule("住址",.medium,85,"地址标签或街道门牌",#"(?:地址|住址|住处|寄往|寄到|送至|寄至|居住地)\s*[:：]\s*([^，。；|\n]{6,90})"#),
@@ -145,8 +191,8 @@ struct Detector {
         Rule("长号码",.high,85,"可能包含证件或卡号，需确认",#"(?<![\d.])(\d{8,13}[OoIlUSX]\d{3,9}[X]?|\d{20,32})(?![\d.])"#),
         Rule("长号码",.medium,82,"快递或交易编号",#"(?<![A-Z0-9])((?:SF|YT|JD|TXN|HD|TB|ZTO|STO)[0-9]{10,30})(?![0-9])"#),
         Rule("电话",.medium,77,"符合常见电话号码格式",#"(?<![A-Z0-9.+])((?:1[3-9]\d{2,7}[UOoIl]\d{2,7}|1[3-9]\d{10}))(?![A-Z0-9.])"#),
-        Rule("验证码",.high,96,"数字前有验证或登录标签",#"(?:(?:verification|security|login|one.time|auth)\s*code|验证码(?:为|是)?|动态码|驗證碼|OTP|2FA|passcode)\s*[:：=\-]?\s*(\d[\d -]{2,9}\d)\b"#),
-        Rule("敏感字段",.high,93,"密码或密钥标签后的文字",#"(?:password|passwd|api[_ -]?key|access[_ -]?token|密码|密碼)\s*[:：=]?\s+([^\s]{3,})"#),
+        Rule("验证码",.high,96,"数字前有验证或登录标签",#"(?:(?:verification|security|login|one.time|auth)\s*code|验证码(?:为|是)?|动态码|驗證碼|OTP|2FA|passcode)\s*(?:is\b)?\s*[:：=\-]?\s*(\d[\d -]{2,9}\d)\b"#),
+        Rule("敏感字段",.high,93,"密码或密钥标签后的文字",#"(?:password|passwd|api[_ -]?key|access[_ -]?token|密码|密碼)\s*[:：=]?\s+(?!(?:before|after|please|should|and|from|with)\s+\w)([^\s]{3,})"#),
         Rule("敏感字段",.high,93,"敏感标签后的内容",#"(?:password|passwd|api[_ -]?key|access[_ -]?token|密码|密碼)\s*[:：=]\s*([^\s]{3,})"#),
         Rule("网址",.medium,84,"含网址前缀或常见域名",#"(?<![A-Z0-9._%+@＠-])((?:https?\s*[:：]\s*/\s*/\s*|www\.)[A-Z0-9\[][^\s<>\"“”。，；！？]*|(?:[A-Z0-9][A-Z0-9-]*\.)+(?:com|org|net|edu|gov|mil|co|cn|tw|hk|jp|uk|de|ca|us|io|ai|me|dev|app|cloud|info|xyz|site|link|gg|ly|cc|tv|tech|online|store|top|sh|so|re|local)(?![A-Z0-9_@＠-]|\.[A-Z0-9])(?::\d{1,5})?(?:[/?#][^\s<>\"“”。，；！？]*)?)"#),
         Rule("IP 地址",.medium,80,"符合 IPv4 地址格式",#"(?<![\d.])((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?::\d{1,5})?)(?![\d.])"#),
@@ -185,7 +231,9 @@ struct Detector {
         }) {return}
         scan.marks.append(m)
     }
-    mutating func parse(_ text:String, _ locate:(NSRange)->CGRect?) {
+    mutating func parse(_ source:String, _ locate:(NSRange)->CGRect?) {
+        // All substitutions preserve UTF-16 offsets used by Vision and Tesseract.
+        let text=source.replacingOccurrences(of:"[‐‑‒–—−]",with:"-",options:.regularExpression)
         scan.lines+=1
         let ns=text as NSString
         if let rect=locate(NSRange(location:0,length:ns.length)), !rect.isNull, rows.count<3000 {
@@ -194,13 +242,17 @@ struct Detector {
         let joined=text.lowercased().replacingOccurrences(of:" ",with:"")
         // Ignore recognizable non-secret samples, not a blanket "demo" switch.
         let template=joined.range(of:#"^(?:database_url=)?[a-z]+://username:password@127\.[\d@.]+(?::\d+)?/\w+$|^support_email=user@example\.(?:com|net|org)$"#,options:.regularExpression) != nil
-        let sensitiveURL=joined.contains("://") && joined.range(of:#"[?&](?:\w+_)?(?:token|access_key|api_key|key|sign|signature|code|idcard)="#,options:.regularExpression) != nil
+        let sensitiveURL=joined.contains("://") && joined.range(of:#"[?&](?:\w+_)?(?:token|ticket|access_key|api_key|key|sign|signature|code|idcard)="#,options:.regularExpression) != nil
         var emailMatched = false
         var urls=[NSRange]()
         for rule in Self.rules {
             for match in rule.regex.matches(in:text,range:NSRange(location:0,length:ns.length)) {
                 var range=match.range(at:1)
                 let value=ns.substring(with:range).lowercased()
+
+                if rule.type=="IP 地址" && joined.range(of:#"^(?:local_bind_addr|bind_address)=127\.\d+\.\d+\.\d+:\d+$"#,options:.regularExpression) != nil {continue}
+                if rule.type=="网址" && joined.range(of:#"^(?:api_base_url=)?https?://(?:docs|api)\.example\.(?:org|com|net)/[\w/-]+$"#,options:.regularExpression) != nil {continue}
+                if rule.type=="邮箱" && joined.range(of:#"^demo_contact_email=[a-z0-9_.+-]+@example\.(?:com|org|net)$"#,options:.regularExpression) != nil {emailMatched=true;continue}
                 if rule.type=="敏感字段", value.range(of:#"^[\s"“'<>]*(?:sk[_一—-])?x{6,}$|^["']?your[_-][a-z_-]*here$|^["']?\$\{[a-z_0-9]+\}["']?$"#,options:.regularExpression) != nil {continue}
                 if template && (rule.type=="敏感字段" || rule.type=="邮箱" || rule.type=="IP 地址") {continue}
                 if rule.type=="网址" && joined.contains("://localhost:") && joined.range(of:#"://localhost:\d+/[\w/]*\?state=demo_\w+$"#,options:.regularExpression) != nil {continue}
@@ -208,7 +260,7 @@ struct Detector {
                 if rule.type=="电话" && value.filter(\.isNumber).allSatisfy({$0=="0"}) {continue}
                 if rule.type=="网址" {
                     if value.range(of:#"^https?://(?:[a-z]{2}\.)?wikipedia\.org/wiki/[^?#]+$"#,options:.regularExpression) != nil {continue}
-                    if value.hasSuffix(".sh"), !value.contains("/"), joined.contains("sh"+value) {continue}
+                    if value.hasSuffix(".sh"), !value.contains("/"), (joined.contains("sh"+value) || joined.contains("sh_"+value)) {continue}
                     let prefix=ns.substring(to:range.location).trimmingCharacters(in:.whitespaces)
                     if prefix.hasSuffix("@") || prefix.hasSuffix("＠") {continue}
                     while range.length>0 && ".,;:!?)]}）】'".contains(ns.substring(with:NSRange(location:NSMaxRange(range)-1,length:1))) {range.length-=1}
@@ -260,7 +312,7 @@ struct Detector {
                 // Keep form labels paired with their values across a gutter.
                 if let last=spans.last?.1,box.minX-last.maxX>3*max(last.height,box.height),
                    !((line.contains("://") || line.contains(" ://")) && box.minX-last.maxX<6*max(last.height,box.height)),
-                   line.range(of:#"(?i)(?:cookie|code|otp|2fa|build|version|ticket|ticket id|issue|工单号|工单编号|support|name|handle|account|password|passwd|key|token|验证码|姓名|昵称|密码|账号|版本|构建号)\s*[:：=]?\s*$"#,options:.regularExpression)==nil {
+                   line.range(of:#"(?i)(?:recipient|routing(?: number)?|cookie|code|otp|2fa|build|version|ticket|ticket id|issue|工单号|工单编号|support|name|handle|account|password|passwd|key|token|验证码|姓名|昵称|密码|账号|版本|构建号)\s*[:：=]?\s*$"#,options:.regularExpression)==nil {
                     parse(line,bounds)
                     line="";spans=[]
                 }

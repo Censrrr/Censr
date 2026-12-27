@@ -238,3 +238,4 @@
 "本机 Ollama 会检查已遮挡的预览图，寻找遗漏。" = "Local Ollama scans the masked preview for missed details.";
 "AI 新发现" = "New";
 \n"授权信息或服务密钥" = "Authorization data or service key";\n"多行私钥" = "Multiline private key";\n"地址标签或街道门牌" = "Address label or street number";\n"快递或交易编号" = "Tracking or transaction ID";\n"Tesseract · 中英" = "Tesseract · Chinese & English";\n"通讯地址列" = "Address column";
+"聊天顶部的联系人" = "Contact in chat header";

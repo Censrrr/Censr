@@ -8,8 +8,8 @@
 <key>CFBundleName</key><string>Censr</string>
 <key>CFBundleIconFile</key><string>Censr.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.7.1</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSScreenCaptureUsageDescription</key><string>Censr 使用你选择的屏幕区域，在本机生成待检查的图片。</string>
