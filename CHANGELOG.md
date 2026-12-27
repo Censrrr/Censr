@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 · Build 9
+
+- Recognize delivery names, US phone formats, wrapped US addresses, SSNs and routing fields.
+- Use nearby line labels to classify a wrapped verification code and keep the rest of the sentence visible.
+- Handle OCR punctuation variants in service credentials and reduce false positives in example documentation.
+- Preserve the existing UI and optional local model. Added English regression cases without shipping private fixtures.
+
 ## 0.7 · Build 8
 
 - Added credential, address and multiline detection across chat, code, browser and document screenshots.

@@ -1,6 +1,6 @@
 # Censr · Private screenshot sharing on macOS
 
-**ForgeHacks · AI + Cybersecurity** · Version 0.7 (build 8) · macOS 14+ · SwiftUI
+**ForgeHacks · AI + Cybersecurity** · Version 0.7.1 (build 9) · macOS 14+ · SwiftUI
 
 Capture a region with ⌘⇧2, review suggested masks, and copy a flattened PNG with ⌘C. Drop, paste or open an image to try the same workflow without screen recording permission. The UI supports English and Simplified Chinese.
 
