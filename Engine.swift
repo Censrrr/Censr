@@ -65,14 +65,26 @@ struct RGBColor: Equatable {
 struct MaskTone: Equatable {
     let base: RGBColor
     let fill: RGBColor
-    let stroke: RGBColor
     static let fallback = MaskTone(base: RGBColor(r: 0.14, g: 0.16, b: 0.22))
     init(base: RGBColor) {
         self.base = base
         let light = base.luminance >= 0.38
         let target = light ? RGBColor(r: 0.12, g: 0.14, b: 0.20) : RGBColor(r: 0.94, g: 0.95, b: 0.99)
-        self.fill = base.mixed(with: target, amount: light ? 0.08 : 0.09)
-        self.stroke = base.mixed(with: target, amount: 0.145)
+        self.fill = base.mixed(with: target, amount: light ? 0.07 : 0.085)
+    }
+    // Visual plate inset inside the full base wipe so stacked lines keep breathing room.
+    static func plateInsets(for size: CGSize) -> (dx: CGFloat, dy: CGFloat) {
+        guard size.width >= 10 && size.height >= 10 else { return (0, 0) }
+        if size.width >= size.height * 1.4 {
+            let dy = min(6, size.height * 0.16)
+            let dx = min(2, size.width * 0.03)
+            return (dx, dy)
+        }
+        let d = min(3, min(size.width, size.height) * 0.08)
+        return (d, d)
+    }
+    static func plateRadius(for size: CGSize) -> CGFloat {
+        max(0, min(6, min(size.width, size.height) * 0.30))
     }
     static func sample(for box: CGRect, from pixels: UnsafePointer<UInt8>, width: Int, height: Int, origin: CGPoint = .zero) -> MaskTone {
         guard width > 0, height > 0 else { return .fallback }
@@ -151,29 +163,28 @@ func render(_ image:CGImage,_ marks:[Mark])->CGImage? {
         guard b.width>0,b.height>0 else {return nil}
     }
     let pixels=raw.assumingMemoryBound(to:UInt8.self)
-    let tones=active.map { MaskTone.sample(for:$0.box,from:pixels,width:w,height:h) }
-    for (m,tone) in zip(active,tones) {
-        let b=m.box.integral
+    let items=active.map { ($0.box.integral, MaskTone.sample(for:$0.box,from:pixels,width:w,height:h)) }
+    // Pass 1: Wipe every pixel inside every selected box with its background median
+    // so corners never leak and adjacent masks never bite into each other's pills.
+    ctx.setShouldAntialias(false)
+    for (b,tone) in items {
         let rect=CGRect(x:b.minX,y:CGFloat(h)-b.maxY,width:b.width,height:b.height)
-        // Overwrite every pixel inside the box first so corners never leak original pixels.
-        ctx.setShouldAntialias(false)
         ctx.setFillColor(red:tone.base.r,green:tone.base.g,blue:tone.base.b,alpha:1)
         ctx.fill(rect)
-        if rect.width>=6 && rect.height>=6 {
-            let plate=rect.insetBy(dx:0.5,dy:0.5)
-            let rad=max(0,min(5.5,min(plate.width,plate.height)*0.24))
-            let path=CGPath(roundedRect:plate,cornerWidth:rad,cornerHeight:rad,transform:nil)
-            ctx.setShouldAntialias(true)
-            ctx.setFillColor(red:tone.fill.r,green:tone.fill.g,blue:tone.fill.b,alpha:1)
-            ctx.addPath(path)
+    }
+    // Pass 2: Draw borderless, softly rounded plates with vertical breathing room.
+    ctx.setShouldAntialias(true)
+    for (b,tone) in items {
+        let rect=CGRect(x:b.minX,y:CGFloat(h)-b.maxY,width:b.width,height:b.height)
+        let pad=MaskTone.plateInsets(for:rect.size)
+        let plate=rect.insetBy(dx:pad.dx,dy:pad.dy)
+        let rad=MaskTone.plateRadius(for:plate.size)
+        ctx.setFillColor(red:tone.fill.r,green:tone.fill.g,blue:tone.fill.b,alpha:1)
+        if rad>0.5 {
+            ctx.addPath(CGPath(roundedRect:plate,cornerWidth:rad,cornerHeight:rad,transform:nil))
             ctx.fillPath()
-            ctx.setStrokeColor(red:tone.stroke.r,green:tone.stroke.g,blue:tone.stroke.b,alpha:1)
-            ctx.setLineWidth(1)
-            ctx.addPath(path)
-            ctx.strokePath()
         } else {
-            ctx.setFillColor(red:tone.fill.r,green:tone.fill.g,blue:tone.fill.b,alpha:1)
-            ctx.fill(rect)
+            ctx.fill(plate)
         }
     }
     return ctx.makeImage()
@@ -385,8 +396,9 @@ struct Detector {
                     range=NSUnionRange(range,ns.range(of:"http",options:.caseInsensitive))
                 }
                 guard let raw=locate(range),!raw.isNull else {continue}
-                let margin=rule.type=="住址" ? max(6,raw.height*0.40) : max(3,raw.height*0.16)
-                var m=Mark(type:rule.type,risk:rule.risk,score:rule.points,reason:rule.why,box:raw.insetBy(dx:-margin,dy:-margin))
+                let dx=rule.type=="住址" ? max(3,raw.height*0.18) : max(3,raw.height*0.16)
+                let dy=rule.type=="住址" ? max(4,raw.height*0.24) : max(3,raw.height*0.16)
+                var m=Mark(type:rule.type,risk:rule.risk,score:rule.points,reason:rule.why,box:raw.insetBy(dx:-dx,dy:-dy))
                 let before=ns.substring(to:range.location).lowercased().suffix(32)
                 if rule.type=="六位数" && before.range(of:#"(build|版本|构建号|ticket|issue)\s*[:#：-]?\s*$"#,options:.regularExpression) != nil {
                     m.type="构建或工单号"; m.score=12; m.reason="标签表明它可能用于排查问题"

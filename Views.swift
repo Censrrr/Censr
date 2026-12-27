@@ -115,13 +115,15 @@ struct Artboard:View {
         let focus=(w.hover ?? w.focus)==m.id
         let stroke=(focus || m.discovered) ? Color(red:0.61,green:0.54,blue:1) : m.risk.tint
         let tone=m.selected ? w.maskTone(for:b) : nil
-        let radius=max(0,min(5.5,min(b.width,b.height)*0.24))*scale
+        let pad=MaskTone.plateInsets(for:b.size)
+        let plateSize=CGSize(width:max(1,b.width-2*pad.dx),height:max(1,b.height-2*pad.dy))
+        let radius=MaskTone.plateRadius(for:plateSize)*scale
         return ZStack {
             if let tone {
-                Rectangle().fill(tone.base.color)
                 RoundedRectangle(cornerRadius:radius,style:.continuous)
                     .fill(tone.fill.color)
-                    .overlay(RoundedRectangle(cornerRadius:radius,style:.continuous).strokeBorder(tone.stroke.color,lineWidth:max(0.75,scale)))
+                    .padding(.horizontal,pad.dx*scale)
+                    .padding(.vertical,pad.dy*scale)
             } else {
                 Color.clear
             }
@@ -130,6 +132,8 @@ struct Artboard:View {
             if focus {
                 RoundedRectangle(cornerRadius:m.selected ? radius : 0,style:.continuous)
                     .strokeBorder(stroke,lineWidth:2)
+                    .padding(.horizontal,m.selected ? pad.dx*scale : 0)
+                    .padding(.vertical,m.selected ? pad.dy*scale : 0)
             } else if !m.selected {
                 Rectangle().strokeBorder(stroke,style:StrokeStyle(lineWidth:1.2,dash:[4,3]))
             }
@@ -148,6 +152,15 @@ struct Artboard:View {
             ZStack(alignment:.topLeading){
                 Image(decorative:w.image,scale:1).resizable().frame(width:width,height:height).background(Color.white)
                 if !w.original {
+                    // Pass 1: Wipe full bounds with background median so adjacent pills never overlap bases.
+                    ForEach(w.marks.filter(\.selected)) { m in
+                        let b=m.box.integral
+                        Rectangle().fill(w.maskTone(for:b).base.color)
+                            .frame(width:b.width*scale,height:b.height*scale)
+                            .offset(x:b.minX*scale,y:b.minY*scale)
+                            .allowsHitTesting(false)
+                    }
+                    // Pass 2: Interactive borderless plates and dashed guides.
                     ForEach(w.marks.sorted{!$0.selected && $1.selected}) { m in
                         overlayMark(m,scale:scale)
                     }
