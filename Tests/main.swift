@@ -29,14 +29,22 @@ ctx.draw(restored,in:CGRect(x:0,y:0,width:1600,height:1120))
 let bytes=ctx.data!.assumingMemoryBound(to:UInt8.self)
 for m in w.marks where m.selected {
     let b=m.box.integral
+    let tone=MaskTone.sample(for:b,in:img)
+    let pad=MaskTone.plateInsets(for:b.size)
+    let fr=Int((tone.fill.r*255).rounded()), fg=Int((tone.fill.g*255).rounded()), fb=Int((tone.fill.b*255).rounded())
+    let x0=Int((b.minX+pad.dx).rounded(.up))+4, x1=Int((b.maxX-pad.dx).rounded(.down))-4
+    let y0=Int((b.minY+pad.dy).rounded(.up))+4, y1=Int((b.maxY-pad.dy).rounded(.down))-4
     for y in Int(b.minY)..<Int(b.maxY) {
         for x in Int(b.minX)..<Int(b.maxX) {
             let i=(y*1600+x)*4
-            if !(abs(Int(bytes[i])-23)<2 && abs(Int(bytes[i+1])-27)<2 && abs(Int(bytes[i+2])-41)<2 && bytes[i+3]==255) {print("mismatch",x,y,bytes[i],bytes[i+1],bytes[i+2],bytes[i+3]);exit(2)}
+            if bytes[i+3] != 255 {print("transparent",x,y,bytes[i+3]);exit(2)}
+            if x>=x0 && x<x1 && y>=y0 && y<y1 && !(abs(Int(bytes[i])-fr)<=1 && abs(Int(bytes[i+1])-fg)<=1 && abs(Int(bytes[i+2])-fb)<=1) {
+                print("mismatch",x,y,bytes[i],bytes[i+1],bytes[i+2],fr,fg,fb);exit(2)
+            }
         }
     }
 }
-print("PASS all selected pixel regions are opaque and correspond to top-left coordinates")
+print("PASS all selected pixel regions are opaque adaptive masks matching top-left coordinates")
 let id=w.marks.last!.id
 w.adjust(id,4)
 check(w.marks.last!.box.width>41,"adjust mark")
@@ -168,8 +176,10 @@ func checkLocalVision() throws {
     ctx.draw(preview,in:CGRect(x:0,y:0,width:preview.width,height:preview.height))
     let px=ctx.data!.assumingMemoryBound(to:UInt8.self)
     check(w.marks.filter{$0.selected}.allSatisfy{m in
+        let tone=MaskTone.sample(for:m.box,in:w.image)
+        let r=Int((tone.fill.r*255).rounded()), g=Int((tone.fill.g*255).rounded()), b=Int((tone.fill.b*255).rounded())
         let pos=(Int(m.box.midY*0.8)*preview.width+Int(m.box.midX*0.8))*4
-        return px[pos]==23 && px[pos+1]==27 && px[pos+2]==41 && px[pos+3]==255
+        return abs(Int(px[pos])-r)<=2 && abs(Int(px[pos+1])-g)<=2 && abs(Int(px[pos+2])-b)<=2 && px[pos+3]==255
     },"mask before resizing and inference")
     let prompt=messages.last!["content"] as! String
     check(!prompt.contains("482731") && !prompt.contains("nova.lee") && !prompt.contains("563108"),"prompt does not copy OCR values")
@@ -337,3 +347,53 @@ func checkScanRecovery() {
     check(w.marks.count==2 && w.marks.contains{$0.manual} && w.notice.isEmpty,"complete scan updates automatic regions and keeps manual masks")
 }
 checkScanRecovery()
+
+func checkAdaptiveMasks() {
+    func solidCanvas(_ w:Int,_ h:Int,_ r:CGFloat,_ g:CGFloat,_ b:CGFloat,draw:((CGContext)->Void)?=nil)->CGImage {
+        let c=bitmap(w,h)!
+        c.setFillColor(red:r,green:g,blue:b,alpha:1)
+        c.fill(CGRect(x:0,y:0,width:w,height:h))
+        draw?(c)
+        return c.makeImage()!
+    }
+    let box=CGRect(x:40,y:30,width:100,height:32)
+    let mark=Mark(type:"验证码",risk:.high,score:96,reason:"",box:box)
+
+    // 1. Zero interior leakage: completely different interior pixels yield identical output.
+    let imgA=solidCanvas(200,100,0.56,0.91,0.31) { c in
+        c.setFillColor(red:0.05,green:0.05,blue:0.05,alpha:1)
+        c.fill(CGRect(x:44,y:100-58,width:92,height:24))
+    }
+    let imgB=solidCanvas(200,100,0.56,0.91,0.31) { c in
+        c.setFillColor(red:1,green:0.1,blue:0.1,alpha:1)
+        c.fill(CGRect(x:40,y:100-62,width:100,height:32))
+    }
+    let outA=render(imgA,[mark])!, outB=render(imgB,[mark])!
+    let ca=bitmap(200,100)!, cb=bitmap(200,100)!
+    ca.draw(outA,in:CGRect(x:0,y:0,width:200,height:100))
+    cb.draw(outB,in:CGRect(x:0,y:0,width:200,height:100))
+    let pa=ca.data!.assumingMemoryBound(to:UInt8.self), pb=cb.data!.assumingMemoryBound(to:UInt8.self)
+    var identical=true
+    for i in 0..<(200*100*4) where pa[i] != pb[i] { identical=false; break }
+    check(identical,"adaptive mask leaks zero interior pixel information")
+
+    // 2. Light background shifts subtly darker; dark background shifts subtly lighter.
+    let greenTone=MaskTone.sample(for:box,in:imgA)
+    check(greenTone.base.g>0.88 && greenTone.fill.luminance<greenTone.base.luminance && greenTone.fill.g>0.80,"green bubble mask stays harmonious and slightly darker")
+    let darkImg=solidCanvas(200,100,0.12,0.14,0.20)
+    let darkTone=MaskTone.sample(for:box,in:darkImg)
+    check(darkTone.fill.luminance>darkTone.base.luminance,"dark background mask lifts subtly")
+
+    // 3. Median ignores nearby divider/text outliers along part of the perimeter ring.
+    let lined=solidCanvas(200,100,0.96,0.96,0.97) { c in
+        c.setFillColor(red:0,green:0,blue:0,alpha:1)
+        c.fill(CGRect(x:36,y:100-62,width:3,height:32))
+    }
+    let linedTone=MaskTone.sample(for:box,in:lined)
+    check(linedTone.base.r>0.94 && linedTone.base.g>0.94 && linedTone.base.b>0.95,"perimeter median resists adjacent text/border outliers")
+
+    // 4. Full-image box falls back cleanly without reading inside pixels.
+    let full=Mark(type:"手动区域",risk:.high,score:100,reason:"",box:CGRect(x:0,y:0,width:200,height:100))
+    check(MaskTone.sample(for:full.box,in:imgA)==MaskTone.fallback && render(imgA,[full]) != nil,"full-frame fallback is safe")
+}
+checkAdaptiveMasks()

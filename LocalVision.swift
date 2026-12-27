@@ -133,7 +133,7 @@ struct LocalVision {
         internal = private workspace identifier or internal ticket.
         unknown = insufficient evidence. Never copy image text into the response.
         Return one entry in labels for every numbered region. Coordinates [left,top,right,bottom] in 0..1000.
-        Also scan the entire screenshot for exposed private values OUTSIDE these numbered regions. In new, locate up to 6 clear missed items: home or delivery street addresses, personal names, private group names, secret keys or personal contacts. Skip generic UI, public labels, build numbers, blacked-out areas and previously listed items. Return [] if none. Each bbox_2d tightly surrounds only the value in normalized [left,top,right,bottom] from 0 to 1000, origin top left.
+        Also scan the entire screenshot for exposed private values OUTSIDE these numbered regions. In new, locate up to 6 clear missed items: home or delivery street addresses, personal names, private group names, secret keys or personal contacts. Skip generic UI, public labels, build numbers, redacted areas and previously listed items. Return [] if none. Each bbox_2d tightly surrounds only the value in normalized [left,top,right,bottom] from 0 to 1000, origin top left.
         Existing regions:
         \(lines.joined(separator:"\n"))
         """

@@ -104,6 +104,9 @@ struct OutputTools:View {
         }.disabled(w.busy)
     }
 }
+private extension RGBColor {
+    var color:Color { Color(.sRGB,red:r,green:g,blue:b,opacity:1) }
+}
 struct Artboard:View {
     @ObservedObject var w:Workspace
     @State private var draft=CGRect.zero
@@ -111,14 +114,36 @@ struct Artboard:View {
         let b=m.box.integral
         let focus=(w.hover ?? w.focus)==m.id
         let stroke=(focus || m.discovered) ? Color(red:0.61,green:0.54,blue:1) : m.risk.tint
-        return Rectangle().fill(m.selected ? maskInk : Color.clear)
-            .overlay(Rectangle().strokeBorder(m.selected && !focus ? Color.white.opacity(0.16) : stroke,style:StrokeStyle(lineWidth:focus ? 2 : (m.selected ? 0.6:1.2),dash:m.selected || focus ? [] : [4,3])))
-            .frame(width:b.width*scale,height:b.height*scale).contentShape(Rectangle())
-            .onTapGesture{w.toggle(m.id)}
-            .onHover{inside in if inside {w.hover=m.id} else if w.hover==m.id {w.hover=nil}}
-            .help(w.tr.category(m.type)+" · "+w.hint(m)+" · "+(m.selected ? w.tr("点击保留"):w.tr("点击遮挡")))
-            .accessibilityLabel(w.tr.category(m.type)+" · "+(m.selected ? w.tr("已遮挡"):w.tr("保留中")))
-            .offset(x:b.minX*scale,y:b.minY*scale)
+        let tone=m.selected ? w.maskTone(for:b) : nil
+        let pad=MaskTone.plateInsets(for:b.size)
+        let plateSize=CGSize(width:max(1,b.width-2*pad.dx),height:max(1,b.height-2*pad.dy))
+        let radius=MaskTone.plateRadius(for:plateSize)*scale
+        return ZStack {
+            if let tone {
+                RoundedRectangle(cornerRadius:radius,style:.continuous)
+                    .fill(tone.fill.color)
+                    .padding(.horizontal,pad.dx*scale)
+                    .padding(.vertical,pad.dy*scale)
+            } else {
+                Color.clear
+            }
+        }
+        .overlay {
+            if focus {
+                RoundedRectangle(cornerRadius:m.selected ? radius : 0,style:.continuous)
+                    .strokeBorder(stroke,lineWidth:2)
+                    .padding(.horizontal,m.selected ? pad.dx*scale : 0)
+                    .padding(.vertical,m.selected ? pad.dy*scale : 0)
+            } else if !m.selected {
+                Rectangle().strokeBorder(stroke,style:StrokeStyle(lineWidth:1.2,dash:[4,3]))
+            }
+        }
+        .frame(width:b.width*scale,height:b.height*scale).contentShape(Rectangle())
+        .onTapGesture{w.toggle(m.id)}
+        .onHover{inside in if inside {w.hover=m.id} else if w.hover==m.id {w.hover=nil}}
+        .help(w.tr.category(m.type)+" · "+w.hint(m)+" · "+(m.selected ? w.tr("点击保留"):w.tr("点击遮挡")))
+        .accessibilityLabel(w.tr.category(m.type)+" · "+(m.selected ? w.tr("已遮挡"):w.tr("保留中")))
+        .offset(x:b.minX*scale,y:b.minY*scale)
     }
     var body:some View {
         GeometryReader { proxy in
@@ -127,6 +152,15 @@ struct Artboard:View {
             ZStack(alignment:.topLeading){
                 Image(decorative:w.image,scale:1).resizable().frame(width:width,height:height).background(Color.white)
                 if !w.original {
+                    // Pass 1: Wipe full bounds with background median so adjacent pills never overlap bases.
+                    ForEach(w.marks.filter(\.selected)) { m in
+                        let b=m.box.integral
+                        Rectangle().fill(w.maskTone(for:b).base.color)
+                            .frame(width:b.width*scale,height:b.height*scale)
+                            .offset(x:b.minX*scale,y:b.minY*scale)
+                            .allowsHitTesting(false)
+                    }
+                    // Pass 2: Interactive borderless plates and dashed guides.
                     ForEach(w.marks.sorted{!$0.selected && $1.selected}) { m in
                         overlayMark(m,scale:scale)
                     }
