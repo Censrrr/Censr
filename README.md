@@ -1,6 +1,45 @@
-# Censr · Mac 截图隐私检查 Demo
+# Censr · Private screenshot sharing on macOS
 
-这是 ForgeHacks 的产品原型。演示环境为 Apple 芯片的 Mac，目标系统 macOS 14 或更新版本。附带的 Censr.app 是本地临时签名构建，未公证。应用没有云端服务、遥测或历史资料库。
+**ForgeHacks · AI + Cybersecurity** · Version 0.7 (build 8) · macOS 14+ · SwiftUI
+
+Capture a region with ⌘⇧2, review suggested masks, and copy a flattened PNG with ⌘C. Drop, paste or open an image to try the same workflow without screen recording permission. The UI supports English and Simplified Chinese.
+
+### Build and test
+
+Install the Apple command line developer tools. From the repository root run:
+
+```sh
+./build.sh ./Censr.app
+open ./Censr.app
+./test.sh
+```
+
+The app is ad hoc signed for local testing. The first capture requests Screen Recording access. No account or model download is needed for normal editing. Choose File → Open AI Example to try a synthetic screenshot with nine preset regions. The home address has no preset region. For independent detection, open Examples/Example.png or use your own test data.
+
+### How it works
+
+* Apple Vision reads text and locates faces and QR codes. If text recognition fails, a locally installed Tesseract can read Chinese and English using the data in [tessdata](tessdata/README.md). The app passes the image through memory. Face and QR detection can be unavailable independently.
+* Rules identify likely credentials, contact information, URLs, addresses and long numbers. A layout detector suggests chat names and avatars. Scores control default selections and are not calibrated probabilities.
+* Optional scene analysis uses local Ollama with Qwen3.5 4B. Install it with `ollama pull qwen3.5:4b` and choose Scene analysis → Analyze preview. The local service receives the masked preview and region metadata. Any unmasked pixels are visible to that service. No external inference endpoint is configured.
+* The model classifies visible regions and can propose additional ones. Sharing intent affects how internal details are handled. You can keep, hide, adjust, or undo suggestions. Check Output runs the local detector on the masked result.
+
+### 0.7
+
+Added detection of authorization headers, service keys, database credentials, multiline private keys, wrapped codes, address columns and tracking IDs. Unmasked AI credential findings now trigger the existing export warning. The fallback OCR uses local contrast, grid removal and a second pass for difficult images. No extra controls were added.
+
+Review the entire screenshot, especially low-resolution forms, watermarks, and wrapped text. Detection can miss or partially cover a value. A clean rescan is not evidence that sharing is safe. Source files and earlier clipboard contents may remain on the device. The public repository includes synthetic examples only.
+
+### Releases
+
+Use a release branch and a version tag per tested build. Keep private test inputs, OCR text, generated applications and local configuration out of Git. See [CHANGELOG.md](CHANGELOG.md).
+
+## 中文说明
+
+Censr 是一款 macOS 截图隐私助手。使用 ⌘⇧2 框选屏幕，确认遮挡后按 ⌘C 复制。也可拖入或粘贴单张静态图片。
+
+### 0.7 · 凭据与中文表格
+
+可识别更多授权字段、跨行私钥、住址列和交易编号。AI 标为登录凭据的可见区域会触发导出提醒。基础识别无需 Ollama。如果 Apple Vision 文字识别失败，本机已安装的 Tesseract 可使用随附的中英文数据。低清图片、斜向水印和换行文字仍可能漏检。
 
 ## 0.6 · 全图检查 / Find missed details
 
@@ -68,7 +107,7 @@ Choose **Censr → Language** or open the sliders and choose **General → Langu
 
 - 按 ⌘⇧2 框选屏幕，首次使用需允许屏幕录制并可能需要重开应用。授权失败时可选“打开”、拖入图片，或使用系统快捷键 ⌃⇧⌘4 再回到编辑器按 ⌘V。
 - 截图调用系统 screencapture，在权限为 0700 的临时目录中读取选区 PNG 后尝试删除目录。若应用意外退出，文件可能残留。复制成品使用本机剪贴板，原图若由用户手动复制，仍可能出现在系统或第三方剪贴板历史中。
-- 分析和导出均在本机执行。优先使用 Apple Vision 中英文文字识别、人脸定位和二维码检测。文字识别请求失败后，如果本机已有 /opt/homebrew/bin/tesseract 或 /usr/local/bin/tesseract，应用会以管道传送图片给本机英文识别程序。没有可用引擎时可手动画框。规则会根据同一行标签、数字与邮箱格式给出建议。没有联网大模型或多代理调度。
+- 分析和导出均在本机执行。优先使用 Apple Vision 中英文文字识别、人脸定位和二维码检测。文字识别请求失败后，如果本机已有 /opt/homebrew/bin/tesseract 或 /usr/local/bin/tesseract，应用会以管道传送图片给本机中英文识别程序。没有可用引擎时可手动画框。规则会根据同一行标签、数字与邮箱格式给出建议。没有联网大模型或多代理调度。
 - 只处理单张静态图片，限制为 4000 万像素、最长边 18000 像素以内。新图会替换工作区，建议先保存。当前只提供纯色遮挡。姓名、无标签密码、复杂表格、换行及低清文字均可能漏检。请用虚构数据演示。
 
 ## 源码与测试
@@ -81,6 +120,4 @@ Choose **Censr → Language** or open the sliders and choose **General → Langu
 - Host.swift 管理窗口、菜单栏、全局热键和截图。Sample.swift 用 Core Text 绘制虚构样图。
 - Examples/Example.png 是输入，Protected.png 是默认预设选择的预期成品。
 
-本机命令行验证使用 Tesseract 5.5.3。样图中发现 7 个候选，默认选中 5 处。检查了预设框中每个像素和导出尺寸，复查只报告保留的两类信息。命令行环境未能使用 Vision。原生窗口已验证高风险提醒、撤销和检查栏显示与隐藏。实际截图授权、剪贴板和首次截图流程仍需单独验证。这些结果不能代表真实图片的准确率。
-
-同目录外的 Censr-Demo.html 是独立离线交互演示，仅使用预设标注。它不读取用户图片，不做 OCR。
+早期版本的本机命令行验证使用 Tesseract 5.5.3。样图中发现 7 个候选，默认选中 5 处。检查了预设框中每个像素和导出尺寸，复查只报告保留的两类信息。命令行环境未能使用 Vision。原生窗口已验证高风险提醒、撤销和检查栏显示与隐藏。实际截图授权、剪贴板和首次截图流程仍需单独验证。这些结果不能代表真实图片的准确率。
