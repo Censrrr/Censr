@@ -237,7 +237,7 @@ struct ReviewSummary:View {
                     Spacer()
                     Text(w.tr(result.scene.title)).foregroundStyle(.secondary)
                 }
-                Text(w.tr("已检查预览图，请确认新框的范围。")).font(.caption).foregroundStyle(.secondary)
+                Text(w.tr(items.isEmpty ? "没有新增建议。请检查头像、边缘和未遮挡的文字。" : "已检查预览图，请确认新框的范围。")).font(.caption).foregroundStyle(.secondary)
                 if result.limited {Text(w.tr("本次只分析前 80 个可选区域")).foregroundStyle(.orange).font(.caption)}
                 ScrollView {
                     VStack(spacing:1) {
@@ -444,8 +444,8 @@ struct Preferences:View {
 struct Notice:View {
     @ObservedObject var w:Workspace
     var body:some View {
-        if !w.notice.isEmpty || w.marks.contains(where:{$0.risk == .high && !$0.selected}) {
-            let risk=w.marks.contains(where:{$0.risk == .high && !$0.selected})
+        let risk=w.hasVisibleCredential
+        if !w.notice.isEmpty || risk {
             let message=[risk ? w.tr("高风险内容可见"):"",w.notice].filter{!$0.isEmpty}.joined(separator:" · ")
             HStack(spacing:6){
                 Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)

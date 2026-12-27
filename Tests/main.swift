@@ -193,6 +193,7 @@ func checkLocalVision() throws {
     check(w.eligible.isEmpty,"explicit choices and category preferences take priority")
     w.reviewScene()
     check(w.reviewing,"full image scan is available without eligible boxes")
+    check(w.exportWarnings.contains(w.tr("AI 分析尚未完成，当前图片可能仍有遗漏。")),"unfinished AI scan is disclosed on export")
     w.clearReview()
     check(!w.reviewing && w.advice==nil,"cancel discovery")
     w.policy=[:];w.demo(profile:true)
@@ -226,6 +227,21 @@ func checkLocalVision() throws {
     let raised=try client.parse(reply(#"{"scene":"account","labels":{"1":"credential","2":"public"}}"#),w.eligible)
     w.acceptReview(raised)
     check(w.hasVisibleCredential,"credential reclassification guards an existing region")
+    w.applyAdvice()
+    check(!w.hasVisibleCredential,"masking a reclassified field clears the warning")
+    w.undo()
+    check(w.hasVisibleCredential,"undoing an AI mask restores the export warning")
+    w.clearReview()
+    check(w.hasVisibleCredential,"dismissing AI suggestions does not erase the warning")
+    let box=w.eligible[0].box
+    w.manual(box.insetBy(dx:4,dy:4))
+    check(w.hasVisibleCredential,"partial manual coverage still warns")
+    w.manual(box)
+    check(!w.hasVisibleCredential,"full manual coverage resolves a credential warning")
+    w.undo()
+    check(w.hasVisibleCredential,"undoing complete coverage restores the warning")
+    w.demo()
+    check(!w.hasVisibleCredential,"credential flags do not carry over to another image")
     check(parseTicket("Internal ticket ID: INC-17439") && parseTicket("工单号：123456"),"English and Chinese ticket IDs")
     let tr=Translations(.english,root:URL(fileURLWithPath:FileManager.default.currentDirectoryPath))
     check(Scene.allCases.allSatisfy{tr($0.title) != $0.title} && Audience.allCases.allSatisfy{tr($0.title) != $0.title},"translated scene and audience")
@@ -295,3 +311,29 @@ func checkEnglishScreenshots() {
     check(detect([("https://docs.example.org/status/500?token=private-example",0,20)]).contains{$0.risk == .high},"protect token-bearing URLs even on example domains")
 }
 checkEnglishScreenshots()
+
+func checkScanRecovery() {
+    let name="dev.censr.scan."+UUID().uuidString
+    let prefs=UserDefaults(suiteName:name)!
+    defer {prefs.removePersistentDomain(forName:name)}
+    prefs.set([2,3,101],forKey:"thresholds")
+    prefs.set(["昵称":1],forKey:"rules")
+    prefs.set(2,forKey:"shortcut")
+    let w=Workspace(preferences:prefs)
+    check(w.limits==[20,60,90] && w.policy["昵称"]==1 && w.keyIndex==2,"isolated defaults and invalid threshold recovery")
+    w.manual(CGRect(x:20,y:20,width:40,height:30))
+    let selected=w.marks.filter{$0.selected}.map{$0.id}
+    w.acceptScan(Scan(engine:"手动模式",notes:["文字识别失败","二维码未检查","人脸未检查"]))
+    check(w.history.count==1 && selected==w.marks.filter{$0.selected}.map{$0.id},"failed scan keeps previous masks and undo history")
+    let qr=Mark(type:"二维码",risk:.medium,score:92,reason:"",box:CGRect(x:90,y:24,width:60,height:60))
+    w.acceptScan(Scan(marks:[qr],engine:"Apple Vision",notes:["未读到文字"]))
+    check(selected+[qr.id]==w.marks.filter{$0.selected}.map{$0.id},"QR results do not erase previous text masks when OCR fails")
+    w.acceptScan(Scan(marks:[qr],engine:"Apple Vision",notes:["未读到文字"]))
+    check(w.marks.filter{$0.type=="二维码"}.count==1,"repeat checks avoid duplicate QR marks")
+    let email=Mark(type:"邮箱",risk:.medium,score:95,reason:"",box:CGRect(x:440,y:140,width:100,height:32))
+    w.acceptScan(Scan(marks:[email],engine:"Tesseract",notes:["二维码未检查"],lines:3))
+    check(w.marks.contains{$0.id==qr.id && $0.selected} && w.marks.contains{$0.id==email.id && $0.selected},"text-only rescan preserves QR masks")
+    w.acceptScan(Scan(marks:[email],engine:"Apple Vision",lines:3))
+    check(w.marks.count==2 && w.marks.contains{$0.manual} && w.notice.isEmpty,"complete scan updates automatic regions and keeps manual masks")
+}
+checkScanRecovery()

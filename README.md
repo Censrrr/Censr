@@ -1,6 +1,6 @@
 # Censr · Private screenshot sharing on macOS
 
-**ForgeHacks · AI + Cybersecurity** · Version 0.7.1 (build 9) · macOS 14+ · SwiftUI
+**ForgeHacks · AI + Cybersecurity** · Version 0.7.2 (build 10) · macOS 14+ · SwiftUI
 
 Capture a region with ⌘⇧2, review suggested masks, and copy a flattened PNG with ⌘C. Drop, paste or open an image to try the same workflow without screen recording permission. The UI supports English and Simplified Chinese.
 
@@ -18,10 +18,14 @@ The app is ad hoc signed for local testing. The first capture requests Screen Re
 
 ### How it works
 
-* Apple Vision reads text and locates faces and QR codes. If text recognition fails, a locally installed Tesseract can read Chinese and English using the data in [tessdata](tessdata/README.md). The app passes the image through memory. Face and QR detection can be unavailable independently.
+* Apple Vision reads text and locates faces and QR codes. If text recognition fails, a locally installed Tesseract can read Chinese and English using the data in [tessdata](tessdata/README.md). Censr pipes image data to Tesseract. Region capture uses a private temporary directory and attempts to remove it after reading the PNG. An unexpected exit can leave a file behind. Face and QR detection can be unavailable independently.
 * Rules identify likely credentials, contact information, URLs, addresses and long numbers. A layout detector suggests chat names and avatars. Scores control default selections and are not calibrated probabilities.
 * Optional scene analysis uses local Ollama with Qwen3.5 4B. Install it with `ollama pull qwen3.5:4b` and choose Scene analysis → Analyze preview. The local service receives the masked preview and region metadata. Any unmasked pixels are visible to that service. No external inference endpoint is configured.
 * The model classifies visible regions and can propose additional ones. Sharing intent affects how internal details are handled. You can keep, hide, adjust, or undo suggestions. Check Output runs the local detector on the masked result.
+
+### 0.7.2
+
+Undoing a mask restores the warning for an exposed AI-identified credential. A full manual mask clears the warning. If a detector is unavailable during a rescan, its previous regions stay in place. Copy and Save also warn if AI review is still running. The [change log](CHANGELOG.md) includes the English detection fixes in 0.7.1.
 
 ### 0.7
 
@@ -36,6 +40,10 @@ Use a release branch and a version tag per tested build. Keep private test input
 ## 中文说明
 
 Censr 是一款 macOS 截图隐私助手。使用 ⌘⇧2 框选屏幕，确认遮挡后按 ⌘C 复制。也可拖入或粘贴单张静态图片。
+
+### 0.7.2 · 导出提醒
+
+撤销遮挡后，如果 AI 识别的凭据再次可见，应用会恢复提醒。重新扫描时，未能完成的检测会保留原有区域。AI 分析尚未完成时，复制或保存前会有提示。具体变化见[版本记录](CHANGELOG.md)。
 
 ### 0.7 · 凭据与中文表格
 

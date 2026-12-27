@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2 · Build 10
+
+- Keep credential warnings for the current image after undo or dismissal of AI suggestions. A single mask covering the whole flagged area clears its warning.
+- Preserve earlier detections when a rescan returns no text or the face or QR check is unavailable.
+- Warn before copying or saving during an unfinished AI review. Give specific review tips when the model finds no new regions.
+- Validate stored thresholds and use the same preferences for reading and writing.
+
 ## 0.7.1 · Build 9
 
 - Recognize delivery names, US phone formats, wrapped US addresses, SSNs and routing fields.

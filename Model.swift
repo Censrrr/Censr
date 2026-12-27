@@ -33,10 +33,10 @@ class Workspace:ObservableObject {
     @Published var original=false
     @Published var draw=false
     @Published var focus:UUID?
-    @Published var keyIndex=UserDefaults.standard.integer(forKey:"shortcut")
+    @Published var keyIndex:Int
     @Published var keyOK=false
-    @Published var limits=UserDefaults.standard.array(forKey:"thresholds") as? [Int] ?? [20,60,90]
-    @Published var policy=UserDefaults.standard.dictionary(forKey:"rules") as? [String:Int] ?? [:]
+    @Published var limits:[Int]
+    @Published var policy:[String:Int]
     weak var host:Host?
     private var ticket=UUID()
     @Published var visionModel:VisionModel = .primary
@@ -45,6 +45,8 @@ class Workspace:ObservableObject {
     @Published private(set) var visionIssue:VisionIssue?
     @Published private(set) var reviewing=false
     @Published private(set) var inferring=false
+    // Suggestions are transient. A credential warning belongs to the current image.
+    private var credentialBoxes:[UUID:CGRect]=[:]
     private var reviewID=UUID()
     private var reviewTask:Task<Void,Never>?
     var eligible:[Mark] {
@@ -102,6 +104,9 @@ class Workspace:ObservableObject {
             marks.insert(contentsOf:review.additions,at:0)
             focus=nil
         }
+        for mark in marks where review.purposes[mark.id] == .credential {
+            credentialBoxes[mark.id]=mark.box
+        }
         advice=review
     }
     func applyAdvice(){
@@ -116,13 +121,16 @@ class Workspace:ObservableObject {
     init(preferences:UserDefaults = .standard, resourceRoot:URL? = Bundle.main.resourceURL){
         let requested=Language(rawValue:preferences.string(forKey:"interfaceLanguage") ?? "") ?? .system
         self.preferences=preferences
+        keyIndex=preferences.integer(forKey:"shortcut")
+        limits=preferences.array(forKey:"thresholds") as? [Int] ?? [20,60,90]
+        policy=preferences.dictionary(forKey:"rules") as? [String:Int] ?? [:]
         self.resourceRoot=resourceRoot
         language=requested
         tr=Translations(requested,root:resourceRoot)
         visionModel=VisionModel(rawValue:preferences.string(forKey:"visionModel") ?? "") ?? .primary
         audience=Audience(rawValue:preferences.string(forKey:"audience") ?? "") ?? .everyone
         let pair=sample();image=pair.0;marks=pair.1
-        if limits.count != 3 {limits=[20,60,90]}
+        if limits.count != 3 || !limits.allSatisfy({(0...100).contains($0)}) {limits=[20,60,90]}
         if !(0...2).contains(keyIndex){keyIndex=0}
         defaults()
     }
@@ -142,7 +150,7 @@ class Workspace:ObservableObject {
         preferences.set(policy,forKey:"rules")
         defaults();status=""
     }
-    func reset(){clearReview();hover=nil;status="";history=[]; original=false; draw=false;focus=nil; noteKeys=[];busy=false;ticket=UUID()}
+    func reset(){credentialBoxes.removeAll();clearReview();hover=nil;status="";history=[]; original=false; draw=false;focus=nil; noteKeys=[];busy=false;ticket=UUID()}
     func demo(profile:Bool=false){
         guard !busy else{return}
         reset();let pair=sample(profile:profile);image=pair.0;marks=pair.1;defaults()
@@ -233,35 +241,61 @@ class Workspace:ObservableObject {
                     }
                     return
                 }
-                s.engine=result.engine;s.noteKeys=result.notes
-                if result.engine=="手动模式" && result.marks.isEmpty && !s.marks.isEmpty {
-                    s.status=s.tr("分析未完成，保留已有标注")
-                } else {
-                    let retained=s.marks.filter{$0.fixed || $0.manual}
-                    if !s.marks.isEmpty {s.history=[]}
-                    s.marks=retained+result.marks.filter{m in
-                        !retained.contains{old in
-                            let overlap=m.box.intersection(old.box)
-                            return old.type==m.type && overlap.width*overlap.height>0.55*m.box.width*m.box.height
-                        }
-                    }
-                    s.defaults()
-                    if s.source.contains("示例") {s.source="示例 · 本机识别"}
-                    s.status=s.marks.isEmpty ? s.tr("未发现匹配项，请手动检查") : ""
-                }
+                s.acceptScan(result)
                 if quick {s.host?.preview()}
             }
         }
     }
+    func acceptScan(_ result:Scan){
+        engine=result.engine
+        noteKeys=result.notes
+        // A failed detector must not discard earlier masks, even if another
+        // detector succeeded (e.g. the QR pass returned a region).
+        func unavailable(_ mark:Mark)->Bool {
+            if mark.type=="人脸" {return result.notes.contains("人脸未检查")}
+            if mark.type=="二维码" {return result.notes.contains("二维码未检查")}
+            return result.lines==0 || result.engine=="手动模式"
+        }
+        let retained=marks.filter { mark in
+            mark.fixed || mark.manual || credentialBoxes[mark.id] != nil || unavailable(mark)
+        }
+        let additions=result.marks.filter { m in
+            !retained.contains { old in
+                let overlap=m.box.intersection(old.box)
+                return old.type==m.type && overlap.width*overlap.height>0.55*m.box.width*m.box.height
+            }
+        }
+        if retained.count != marks.count || !additions.isEmpty {
+            if !marks.isEmpty {history=[]}
+            marks=retained+additions.map { item in
+                var mark=item
+                mark.selected=apply(mark)
+                return mark
+            }
+        }
+        if source.contains("示例") && result.lines>0 {source="示例 · 本机识别"}
+        if retained.contains(where:unavailable) {status=tr("分析未完成，保留已有标注")}
+        else {status=marks.isEmpty ? tr("未发现匹配项，请手动检查") : ""}
+    }
     var hasVisibleCredential:Bool {
-        marks.contains{!$0.selected && ($0.risk == .high || advice?.purposes[$0.id] == .credential)}
+        let covered=marks.filter(\.selected).map{$0.box.integral}
+        func exposed(_ box:CGRect)->Bool { !covered.contains{$0.contains(box.integral)} }
+        return marks.contains{!$0.selected && $0.risk == .high && exposed($0.box)}
+            || credentialBoxes.values.contains(where:exposed)
+    }
+    var exportWarnings:[String] {
+        [chosen==0 ? tr("未选择任何遮挡区域。") : "",
+         hasVisibleCredential ? tr("有高风险区域仍然可见。") : "",
+         reviewing ? tr("AI 分析尚未完成，当前图片可能仍有遗漏。") : "",
+         notice].filter{!$0.isEmpty}
     }
     func export(copy:Bool){
         guard !busy else{return}
         original=false
-        if chosen==0 || hasVisibleCredential || !notice.isEmpty {
+        let warnings=exportWarnings
+        if !warnings.isEmpty {
             let a=NSAlert();a.messageText=tr("确认分享这张图？")
-            a.informativeText=[chosen==0 ? tr("未选择任何遮挡区域。") : "",hasVisibleCredential ? tr("有高风险区域仍然可见。") : "",notice].filter{!$0.isEmpty}.joined(separator:"\n")
+            a.informativeText=warnings.joined(separator:"\n")
             a.addButton(withTitle:tr("返回检查"));a.addButton(withTitle:copy ? tr("仍然复制") : tr("仍然保存"))
             guard a.runModal() == .alertSecondButtonReturn else{return}
         }

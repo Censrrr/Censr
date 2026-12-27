@@ -239,3 +239,5 @@
 "AI 新发现" = "New";
 \n"授权信息或服务密钥" = "Authorization data or service key";\n"多行私钥" = "Multiline private key";\n"地址标签或街道门牌" = "Address label or street number";\n"快递或交易编号" = "Tracking or transaction ID";\n"Tesseract · 中英" = "Tesseract · Chinese & English";\n"通讯地址列" = "Address column";
 "聊天顶部的联系人" = "Contact in chat header";
+"AI 分析尚未完成，当前图片可能仍有遗漏。" = "AI review is still running. Some details may remain visible.";
+"没有新增建议。请检查头像、边缘和未遮挡的文字。" = "No new suggestions. Check avatars, edges and visible text.";
